@@ -17,21 +17,36 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from sklearn.linear_model import LinearRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import PolynomialFeatures, StandardScaler
+
 from Source_Code.data_preprocessing import (
     ALLOWED_CATEGORIES,
     CORE_BEHAVIORAL_FEATURES,
     CORE_WITH_GRADES_FEATURES,
     PROCESSED_DATA_PATH,
+    RANDOM_SEED,
     RAW_DATA_PATH,
+    TEST_SIZE,
     clean_dataset,
     inspect_dataset,
     load_dataset,
+    load_uploaded_csv,
+    split_data,
 )
+from Source_Code.evaluation import evaluate_regression
 from Source_Code.mathematical_model import (
     compute_correlation_analysis,
+    fit_least_squares,
     fit_univariate_polynomial,
 )
-from Source_Code.prediction import MODEL_REGISTRY, load_model_bundle, predict_student_grade
+from Source_Code.prediction import (
+    MODEL_REGISTRY,
+    load_model_bundle,
+    predict_batch_dataframe,
+    predict_student_grade,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 MODELS_DIR = PROJECT_ROOT / "Models"
@@ -226,13 +241,13 @@ def apply_theme_css(dark_mode: bool) -> str:
     return "plotly_white"
 
 
-def render_home(df: pd.DataFrame, summary: dict[str, Any]) -> None:
+def render_home(df: pd.DataFrame, summary: dict[str, Any], dataset_label: str, is_uci: bool) -> None:
     st.title("STUDENT PERFORMANCE ANALYTICS")
     st.subheader("Student Academic Performance Prediction Using Mathematical Modelling")
     st.markdown(
-        "Predicting student final examination marks (`G3`, 0–20 scale) using **Multiple Linear Regression**, "
-        "**Polynomial Regression**, **Least Squares Estimation**, and **Pearson Correlation Analysis** "
-        "on the official UCI Student Performance Mathematics dataset (`student-mat.csv`)."
+        f"Active Dataset: **`{dataset_label}`** ({'UCI Student Performance Schema' if is_uci else 'Custom CSV Schema'}). "
+        "Predicting student examination marks using **Multiple Linear Regression**, **Polynomial Regression**, "
+        "**Least Squares Estimation**, and **Pearson Correlation Analysis**."
     )
 
     comp_df = pd.DataFrame(summary["comparison"])
@@ -277,9 +292,18 @@ def render_home(df: pd.DataFrame, summary: dict[str, Any]) -> None:
         )
 
 
-def render_dataset_explorer(raw_df: pd.DataFrame, cleaned_df: pd.DataFrame, inspection: dict[str, Any]) -> None:
+def render_dataset_explorer(
+    raw_df: pd.DataFrame,
+    cleaned_df: pd.DataFrame,
+    inspection: dict[str, Any],
+    dataset_label: str,
+    is_uci: bool,
+) -> None:
     st.title("Dataset Explorer")
-    st.caption("Explore `Dataset/student-mat.csv` (395 records, 33 UCI attributes), inspect data quality, and filter records.")
+    st.caption(
+        f"Exploring **`{dataset_label}`** ({inspection['rows']} rows × {inspection['columns']} columns). "
+        "You can upload any `.csv` file from the left sidebar to analyse your own dataset."
+    )
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Rows", inspection["rows"])
@@ -288,35 +312,45 @@ def render_dataset_explorer(raw_df: pd.DataFrame, cleaned_df: pd.DataFrame, insp
     c4.metric("Duplicate Rows", inspection["duplicate_rows"])
 
     st.markdown("### Search and Filter Records")
-    f1, f2, f3, f4 = st.columns(4)
-    school_filter = f1.multiselect("School", options=sorted(cleaned_df["school"].unique()), default=sorted(cleaned_df["school"].unique()))
-    sex_filter = f2.multiselect("Sex", options=sorted(cleaned_df["sex"].unique()), default=sorted(cleaned_df["sex"].unique()))
-    study_filter = f3.multiselect("Study Time (1-4)", options=[1, 2, 3, 4], default=[1, 2, 3, 4])
-    g3_range = f4.slider("Final Grade G3 Range", min_value=0, max_value=20, value=(0, 20))
+    filtered = cleaned_df.copy()
+    if is_uci:
+        f1, f2, f3, f4 = st.columns(4)
+        school_filter = f1.multiselect("School", options=sorted(cleaned_df["school"].dropna().unique()), default=sorted(cleaned_df["school"].dropna().unique()))
+        sex_filter = f2.multiselect("Sex", options=sorted(cleaned_df["sex"].dropna().unique()), default=sorted(cleaned_df["sex"].dropna().unique()))
+        study_filter = f3.multiselect("Study Time (1-4)", options=[1, 2, 3, 4], default=[1, 2, 3, 4])
+        g3_range = f4.slider("Final Grade G3 Range", min_value=0, max_value=20, value=(0, 20))
+        filtered = filtered[
+            filtered["school"].isin(school_filter)
+            & filtered["sex"].isin(sex_filter)
+            & filtered["studytime"].isin(study_filter)
+            & filtered["G3"].between(g3_range[0], g3_range[1])
+        ]
+    else:
+        num_cols = list(cleaned_df.select_dtypes(include=[np.number]).columns)
+        if num_cols:
+            fc1, fc2 = st.columns(2)
+            filter_col = fc1.selectbox("Filter Numeric Column", options=num_cols)
+            col_min = float(cleaned_df[filter_col].min())
+            col_max = float(cleaned_df[filter_col].max())
+            if col_min < col_max:
+                val_range = fc2.slider(f"{filter_col} Range", min_value=col_min, max_value=col_max, value=(col_min, col_max))
+                filtered = filtered[filtered[filter_col].between(val_range[0], val_range[1])]
 
-    search_text = st.text_input("Search across text columns (e.g., 'teacher', 'course', 'yes')", value="").strip().lower()
-
-    filtered = cleaned_df[
-        cleaned_df["school"].isin(school_filter)
-        & cleaned_df["sex"].isin(sex_filter)
-        & cleaned_df["studytime"].isin(study_filter)
-        & cleaned_df["G3"].between(g3_range[0], g3_range[1])
-    ]
+    search_text = st.text_input("Search across columns (any text or number)", value="").strip().lower()
     if search_text:
         mask = filtered.astype(str).apply(lambda col: col.str.lower().str.contains(search_text, na=False)).any(axis=1)
         filtered = filtered[mask]
 
-    st.write(f"Showing **{len(filtered)}** of **{len(cleaned_df)}** student records.")
+    st.write(f"Showing **{len(filtered)}** of **{len(cleaned_df)}** records.")
     st.dataframe(filtered, use_container_width=True, height=320)
 
-    if PROCESSED_DATA_PATH.exists():
-        csv_bytes = PROCESSED_DATA_PATH.read_bytes()
-        st.download_button(
-            label="Download Processed Dataset (processed_data.csv)",
-            data=csv_bytes,
-            file_name="processed_data.csv",
-            mime="text/csv",
-        )
+    csv_export = filtered.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="Download Filtered / Processed CSV",
+        data=csv_export,
+        file_name=f"processed_{dataset_label if dataset_label.endswith('.csv') else 'dataset.csv'}",
+        mime="text/csv",
+    )
 
     tab1, tab2, tab3 = st.tabs(["Column Information", "Missing & Validity Check", "Statistical Summary"])
     with tab1:
@@ -325,7 +359,7 @@ def render_dataset_explorer(raw_df: pd.DataFrame, cleaned_df: pd.DataFrame, insp
                 "Column": raw_df.columns,
                 "Data Type": [str(raw_df[c].dtype) for c in raw_df.columns],
                 "Unique Values": [int(raw_df[c].nunique()) for c in raw_df.columns],
-                "Description": [ATTRIBUTE_DESCRIPTIONS.get(c, "") for c in raw_df.columns],
+                "Description": [ATTRIBUTE_DESCRIPTIONS.get(c, "Custom uploaded column") for c in raw_df.columns],
             }
         )
         st.dataframe(col_info, use_container_width=True, height=360)
@@ -339,25 +373,115 @@ def render_dataset_explorer(raw_df: pd.DataFrame, cleaned_df: pd.DataFrame, insp
         )
         st.dataframe(miss_df, use_container_width=True, height=300)
         if not inspection["invalid_value_counts"]:
-            st.success("All 395 records passed domain bound and category validation checks with zero invalid entries.")
+            st.success(f"All {inspection['rows']} records passed domain validation checks with zero invalid entries.")
         else:
             st.warning(f"Invalid entries detected: {inspection['invalid_value_counts']}")
 
     with tab3:
-        st.dataframe(cleaned_df.describe().T.round(3), use_container_width=True)
+        st.dataframe(cleaned_df.describe(include="all").T.round(3), use_container_width=True)
 
 
-def render_mathematical_modelling(df: pd.DataFrame, summary: dict[str, Any], template: str) -> None:
+def render_mathematical_modelling(
+    df: pd.DataFrame,
+    summary: dict[str, Any],
+    template: str,
+    dataset_label: str,
+    is_uci: bool,
+    is_custom_upload: bool,
+) -> None:
     st.title("Mathematical Modelling")
     st.markdown(
-        "Step-by-step mathematical formulation of **Multiple Linear Regression**, "
+        f"Mathematical formulation on **`{dataset_label}`** covering **Multiple Linear Regression**, "
         "**Least Squares Estimation**, **Pearson Correlation Analysis**, and **Polynomial Regression**."
     )
+
+    if not is_uci:
+        num_cols = list(df.select_dtypes(include=[np.number]).columns)
+        if len(num_cols) < 2:
+            st.warning("Uploaded CSV needs at least 2 numeric columns to fit regression and correlation models.")
+            return
+
+        c_t, c_x = st.columns([1, 2])
+        target_col = c_t.selectbox("Select Target Column (Y):", options=num_cols, index=len(num_cols) - 1)
+        avail_x = [c for c in num_cols if c != target_col]
+        selected_x = c_x.multiselect("Select Numeric Predictors (X):", options=avail_x, default=avail_x[:5])
+        if not selected_x:
+            st.info("Select at least one predictor column above.")
+            return
+
+        work_df = df[selected_x + [target_col]].dropna()
+        if len(work_df) < max(len(selected_x) + 4, 10):
+            st.warning("Not enough complete numeric rows to run an 80:20 split regression.")
+            return
+
+        X_tr, X_te, y_tr, y_te = split_data(work_df, selected_x, target_col=target_col, test_size=TEST_SIZE, random_state=RANDOM_SEED)
+        ols_custom = fit_least_squares(X_tr, y_tr)
+
+        st.markdown("### 1. Multiple Linear Regression Equation (Custom CSV)")
+        st.markdown(f'<div class="equation-box">{target_col} = {ols_custom.equation_str.split("=", 1)[1].strip()}</div>', unsafe_allow_html=True)
+        coef_df = pd.DataFrame(
+            [{"Term": "Intercept (a)", "Coefficient": round(ols_custom.intercept, 6)}]
+            + [{"Term": k, "Coefficient": round(v, 6)} for k, v in ols_custom.coefficients.items()]
+        )
+        st.dataframe(coef_df, use_container_width=True)
+
+        m_pipe = Pipeline([("scaler", StandardScaler()), ("reg", LinearRegression())])
+        m_pipe.fit(X_tr, y_tr)
+        test_metrics = evaluate_regression(y_te, m_pipe.predict(X_te))
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Train SSE", f"{ols_custom.sse_train:.2f}")
+        m2.metric("Test MAE", f"{test_metrics['MAE']:.4f}")
+        m3.metric("Test RMSE", f"{test_metrics['RMSE']:.4f}")
+        m4.metric("Test R²", f"{test_metrics['R2']:.4f}")
+
+        st.markdown("### 2. Pearson Correlation Analysis")
+        corr_custom = compute_correlation_analysis(work_df, target_col=target_col, features=selected_x)
+        st.dataframe(corr_custom["summary"], use_container_width=True)
+
+        st.markdown("### 3. Univariate Polynomial Regression (Degree 2)")
+        poly_x = st.selectbox("Select Predictor for Quadratic Fit:", options=selected_x)
+        poly_res = fit_univariate_polynomial(work_df[poly_x], work_df[target_col], degree=2, feature_name=poly_x)
+        st.markdown(f'<div class="equation-box">{target_col} = {poly_res["equation"].split("=", 1)[1].strip()}</div>', unsafe_allow_html=True)
+        return
+
+    # If an uploaded CSV uses the UCI schema, compute live OLS equations on it; otherwise use cached summary
+    if is_custom_upload:
+        all_cols = [c for c in df.columns if c != "G3"]
+        X_tr_u, _, y_tr_u, _ = split_data(df, all_cols, target_col="G3", test_size=TEST_SIZE, random_state=RANDOM_SEED)
+        ols_a_u = fit_least_squares(X_tr_u[CORE_BEHAVIORAL_FEATURES], y_tr_u)
+        ols_b_u = fit_least_squares(X_tr_u[CORE_WITH_GRADES_FEATURES], y_tr_u)
+        eq_source = {
+            "experiment_b_core": {
+                "intercept": round(ols_b_u.intercept, 6),
+                "coefficients": {k: round(v, 6) for k, v in ols_b_u.coefficients.items()},
+                "sse_train": round(ols_b_u.sse_train, 4),
+                "residual_std_error": round(ols_b_u.residual_std_error, 4),
+                "condition_number": round(ols_b_u.condition_number, 4),
+                "normal_eq_max_diff": ols_b_u.normal_eq_max_diff,
+                "equation": ols_b_u.equation_str,
+            },
+            "experiment_a_core": {
+                "intercept": round(ols_a_u.intercept, 6),
+                "coefficients": {k: round(v, 6) for k, v in ols_a_u.coefficients.items()},
+                "sse_train": round(ols_a_u.sse_train, 4),
+                "residual_std_error": round(ols_a_u.residual_std_error, 4),
+                "condition_number": round(ols_a_u.condition_number, 4),
+                "normal_eq_max_diff": ols_a_u.normal_eq_max_diff,
+                "equation": ols_a_u.equation_str,
+            },
+        }
+        poly_source = {
+            "G2": fit_univariate_polynomial(X_tr_u["G2"], y_tr_u, degree=2, feature_name="G2"),
+            "studytime": fit_univariate_polynomial(X_tr_u["studytime"], y_tr_u, degree=2, feature_name="studytime"),
+        }
+    else:
+        eq_source = summary["ols_equations"]
+        poly_source = summary["univariate_polynomials"]
 
     tab_b, tab_a = st.tabs(["Experiment B (Core 5 + G1/G2)", "Experiment A (Core 5 Behavioral Only)"])
     for tab, eq_key in [(tab_b, "experiment_b_core"), (tab_a, "experiment_a_core")]:
         with tab:
-            eq_data = summary["ols_equations"][eq_key]
+            eq_data = eq_source[eq_key]
 
             st.markdown("### 1. Multiple Linear Regression Equation")
             st.latex(r"Y = a + b_1 X_1 + b_2 X_2 + b_3 X_3 + b_4 X_4 + b_5 X_5")
@@ -404,7 +528,7 @@ def render_mathematical_modelling(df: pd.DataFrame, summary: dict[str, Any], tem
     st.markdown("### 4. Polynomial Regression (Quadratic Nonlinear Check)")
     st.latex(r"Y = b_0 + b_1 X + b_2 X^2")
     poly_var = st.selectbox("Inspect Univariate Quadratic Fit for:", options=["G2", "studytime"])
-    poly_info = summary["univariate_polynomials"][poly_var]
+    poly_info = poly_source[poly_var]
     lin_info = fit_univariate_polynomial(df[poly_var], df["G3"], degree=1, feature_name=poly_var)
 
     st.markdown(f'<div class="equation-box">Quadratic: {poly_info["equation"]}</div>', unsafe_allow_html=True)
@@ -437,9 +561,37 @@ def render_mathematical_modelling(df: pd.DataFrame, summary: dict[str, Any], tem
     st.plotly_chart(fig, use_container_width=True)
 
 
-def render_performance_analysis(df: pd.DataFrame, summary: dict[str, Any], template: str) -> None:
+def render_performance_analysis(
+    df: pd.DataFrame,
+    summary: dict[str, Any],
+    template: str,
+    dataset_label: str,
+    is_uci: bool,
+) -> None:
     st.title("Performance Analysis")
-    st.markdown("Visual exploration of academic habits, previous grades, absences, correlations, and model comparisons.")
+    st.markdown(f"Visual exploration of **`{dataset_label}`** — distributions, correlations, and factor relationships.")
+
+    if not is_uci:
+        num_cols = list(df.select_dtypes(include=[np.number]).columns)
+        if len(num_cols) < 2:
+            st.warning("Uploaded CSV needs at least 2 numeric columns for performance charts.")
+            return
+        c_x, c_y = st.columns(2)
+        x_col = c_x.selectbox("X-Axis Feature:", options=num_cols, index=0)
+        y_col = c_y.selectbox("Y-Axis Target:", options=num_cols, index=len(num_cols) - 1)
+        l_col, r_col = st.columns(2)
+        with l_col:
+            fig_s = px.scatter(df, x=x_col, y=y_col, title=f"{x_col} vs {y_col}", template=template)
+            st.plotly_chart(fig_s, use_container_width=True)
+        with r_col:
+            fig_h = px.histogram(df, x=y_col, nbins=20, title=f"Distribution of {y_col}", template=template)
+            st.plotly_chart(fig_h, use_container_width=True)
+
+        corr_mat = df[num_cols].corr(method="pearson")
+        fig_hm = px.imshow(corr_mat.round(2), text_auto=True, color_continuous_scale="RdBu_r", zmin=-1, zmax=1, title="Correlation Heatmap", template=template)
+        fig_hm.update_layout(height=520)
+        st.plotly_chart(fig_hm, use_container_width=True)
+        return
 
     row1_l, row1_r = st.columns(2)
     with row1_l:
@@ -531,9 +683,7 @@ def render_performance_analysis(df: pd.DataFrame, summary: dict[str, Any], templ
 def render_student_prediction(df: pd.DataFrame, template: str) -> None:
     st.title("Student Prediction")
     st.markdown(
-        "Enter student parameters below to compute a real prediction using the trained mathematical models. "
-        "Choose **Experiment B** when prior period grades (`G1`, `G2`) are available, or **Experiment A** "
-        "to predict solely from study habits and background factors."
+        "Predict final examination grades (`G3`, 0–20 scale) for a **single student** or upload a **batch CSV** of student records."
     )
 
     model_options = {
@@ -551,137 +701,164 @@ def render_student_prediction(df: pd.DataFrame, template: str) -> None:
     uses_grades = "G1" in bundle["feature_columns"]
     is_full = len(bundle["feature_columns"]) > 10
 
-    with st.form("prediction_form"):
-        st.markdown("#### Academic & Behavioral Inputs")
-        c1, c2, c3 = st.columns(3)
-        studytime = c1.selectbox(
-            "Weekly Study Time (1–4)",
-            options=[1, 2, 3, 4],
-            index=1,
-            format_func=lambda x: {1: "1 (<2 hrs)", 2: "2 (2–5 hrs)", 3: "3 (5–10 hrs)", 4: "4 (>10 hrs)"}[x],
+    tab_single, tab_batch = st.tabs(["Single Student Prediction", "Batch CSV Prediction"])
+    with tab_batch:
+        st.markdown(
+            "Upload a `.csv` file containing student feature columns (for example: `studytime`, `failures`, `absences`"
+            + (", `G1`, `G2`" if uses_grades else "")
+            + ") to predict `G3` for every row."
         )
-        failures = c2.number_input("Past Class Failures (0–4)", min_value=0, max_value=4, value=0, step=1)
-        absences = c3.number_input("School Absences (0–93)", min_value=0, max_value=93, value=4, step=1)
+        batch_file = st.file_uploader("Upload Student CSV for Batch Prediction", type=["csv"], key="batch_pred_csv")
+        if batch_file is not None:
+            try:
+                raw_batch, _, _, _ = load_uploaded_csv(batch_file.getvalue())
+                batch_results = predict_batch_dataframe(raw_batch, model_key_or_path=model_key, allow_optional_defaults=True)
+                ok_count = int((batch_results["Status"] == "OK").sum())
+                st.success(f"Generated predictions for **{ok_count}** of **{len(batch_results)}** rows.")
+                st.dataframe(batch_results, use_container_width=True, height=340)
+                st.download_button(
+                    label="Download Batch Predictions (batch_predictions.csv)",
+                    data=batch_results.to_csv(index=False).encode("utf-8"),
+                    file_name="batch_predictions.csv",
+                    mime="text/csv",
+                )
+            except ValueError as err:
+                st.error(f"Batch CSV Error: {err}")
+            except Exception as err:
+                st.error(f"Unexpected Error processing CSV: {err}")
 
-        user_inputs: dict[str, Any] = {
-            "studytime": int(studytime),
-            "failures": int(failures),
-            "absences": int(absences),
-        }
-
-        if uses_grades:
-            g1_col, g2_col = st.columns(2)
-            g1 = g1_col.slider("First Period Grade G1 (0–20)", min_value=0, max_value=20, value=12)
-            g2 = g2_col.slider("Second Period Grade G2 (0–20)", min_value=0, max_value=20, value=12)
-            user_inputs["G1"] = int(g1)
-            user_inputs["G2"] = int(g2)
-        else:
-            gh1, gh2 = st.columns(2)
-            goout = gh1.slider("Going Out with Friends (1=Very Low to 5=Very High)", min_value=1, max_value=5, value=3)
-            health = gh2.slider("Health Status (1=Very Bad to 5=Very Good)", min_value=1, max_value=5, value=4)
-            user_inputs["goout"] = int(goout)
-            user_inputs["health"] = int(health)
-
-        if is_full:
-            with st.expander("Additional Behavioral & Demographic Inputs (Full Model)", expanded=True):
-                a1, a2, a3, a4 = st.columns(4)
-                user_inputs["age"] = a1.number_input("Age (15–22)", min_value=15, max_value=22, value=17)
-                user_inputs["Medu"] = a2.selectbox("Mother's Education (0–4)", [0, 1, 2, 3, 4], index=3)
-                user_inputs["Fedu"] = a3.selectbox("Father's Education (0–4)", [0, 1, 2, 3, 4], index=2)
-                user_inputs["goout"] = a4.slider("Go Out (1–5)", 1, 5, int(user_inputs.get("goout", 3)))
-
-                b1, b2, b3, b4 = st.columns(4)
-                user_inputs["health"] = b1.slider("Health (1–5)", 1, 5, int(user_inputs.get("health", 4)))
-                user_inputs["higher"] = b2.selectbox("Higher Education Goal", ["yes", "no"], index=0)
-                user_inputs["schoolsup"] = b3.selectbox("School Support", ["no", "yes"], index=0)
-                user_inputs["famsup"] = b4.selectbox("Family Support", ["yes", "no"], index=0)
-
-                c_1, c_2, c_3 = st.columns(3)
-                user_inputs["internet"] = c_1.selectbox("Home Internet", ["yes", "no"], index=0)
-                user_inputs["activities"] = c_2.selectbox("Extracurricular Activities", ["yes", "no"], index=0)
-                user_inputs["sex"] = c_3.selectbox("Sex", ["F", "M"], index=0)
-
-        submitted = st.form_submit_button("Predict Final Grade", type="primary")
-
-    if submitted:
-        try:
-            result = predict_student_grade(
-                user_inputs=user_inputs,
-                model_key_or_path=model_key,
-                allow_optional_defaults=is_full,
+    with tab_single:
+        with st.form("prediction_form"):
+            st.markdown("#### Academic & Behavioral Inputs")
+            c1, c2, c3 = st.columns(3)
+            studytime = c1.selectbox(
+                "Weekly Study Time (1–4)",
+                options=[1, 2, 3, 4],
+                index=1,
+                format_func=lambda x: {1: "1 (<2 hrs)", 2: "2 (2–5 hrs)", 3: "3 (5–10 hrs)", 4: "4 (>10 hrs)"}[x],
             )
-        except ValueError as err:
-            st.error(f"Input Validation Error: {err}")
-            return
-        except Exception as err:
-            st.error(f"Prediction Error: {err}")
-            return
+            failures = c2.number_input("Past Class Failures (0–4)", min_value=0, max_value=4, value=0, step=1)
+            absences = c3.number_input("School Absences (0–93)", min_value=0, max_value=93, value=4, step=1)
 
-        st.success("Prediction generated from the trained regression pipeline.")
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Predicted Final Grade (G3)", f"{result['predicted_grade']:.2f} / 20")
-        low_ci, high_ci = result["confidence_interval_95"]
-        m2.metric("95% Prediction Interval", f"{low_ci:.2f} – {high_ci:.2f}")
-        m3.metric("Model Test R² / RMSE", f"R²={result['model_metrics']['R2']:.3f} | RMSE={result['model_metrics']['RMSE']:.2f}")
+            user_inputs: dict[str, Any] = {
+                "studytime": int(studytime),
+                "failures": int(failures),
+                "absences": int(absences),
+            }
 
-        st.caption(f"**Selected Model:** {result['model_name']} ({result['experiment']}). {result['uncertainty_note']}")
-        if result["was_clipped"]:
-            st.info(
-                f"Unclipped linear output was {result['raw_prediction']:.2f}; bounded to valid UCI G3 range [0, 20]."
-            )
+            if uses_grades:
+                g1_col, g2_col = st.columns(2)
+                g1 = g1_col.slider("First Period Grade G1 (0–20)", min_value=0, max_value=20, value=12)
+                g2 = g2_col.slider("Second Period Grade G2 (0–20)", min_value=0, max_value=20, value=12)
+                user_inputs["G1"] = int(g1)
+                user_inputs["G2"] = int(g2)
+            else:
+                gh1, gh2 = st.columns(2)
+                goout = gh1.slider("Going Out with Friends (1=Very Low to 5=Very High)", min_value=1, max_value=5, value=3)
+                health = gh2.slider("Health Status (1=Very Bad to 5=Very Good)", min_value=1, max_value=5, value=4)
+                user_inputs["goout"] = int(goout)
+                user_inputs["health"] = int(health)
 
-        left, right = st.columns(2)
-        with left:
-            st.markdown("#### Input Summary")
-            summary_items = [{"Feature": k, "Value": v} for k, v in user_inputs.items()]
-            st.dataframe(pd.DataFrame(summary_items), use_container_width=True, height=260)
+            if is_full:
+                with st.expander("Additional Behavioral & Demographic Inputs (Full Model)", expanded=True):
+                    a1, a2, a3, a4 = st.columns(4)
+                    user_inputs["age"] = a1.number_input("Age (15–22)", min_value=15, max_value=22, value=17)
+                    user_inputs["Medu"] = a2.selectbox("Mother's Education (0–4)", [0, 1, 2, 3, 4], index=3)
+                    user_inputs["Fedu"] = a3.selectbox("Father's Education (0–4)", [0, 1, 2, 3, 4], index=2)
+                    user_inputs["goout"] = a4.slider("Go Out (1–5)", 1, 5, int(user_inputs.get("goout", 3)))
 
-        with right:
-            st.markdown("#### Prediction vs Cohort Distribution")
-            fig_dist = px.histogram(
-                df,
-                x="G3",
-                nbins=21,
-                title="Where This Prediction Sits in the UCI Math Cohort",
-                template=template,
-            )
-            fig_dist.add_vline(
-                x=result["predicted_grade"],
-                line_width=3,
-                line_dash="dash",
-                line_color="#dc2626",
-                annotation_text=f"Predicted: {result['predicted_grade']:.2f}",
-                annotation_position="top right",
-            )
-            fig_dist.update_layout(xaxis_title="Final Grade G3 (0-20)", yaxis_title="Student Count")
-            st.plotly_chart(fig_dist, use_container_width=True)
+                    b1, b2, b3, b4 = st.columns(4)
+                    user_inputs["health"] = b1.slider("Health (1–5)", 1, 5, int(user_inputs.get("health", 4)))
+                    user_inputs["higher"] = b2.selectbox("Higher Education Goal", ["yes", "no"], index=0)
+                    user_inputs["schoolsup"] = b3.selectbox("School Support", ["no", "yes"], index=0)
+                    user_inputs["famsup"] = b4.selectbox("Family Support", ["yes", "no"], index=0)
 
-        # Feature contribution explanation for linear models
-        pipeline = bundle["pipeline"]
-        if "poly" not in pipeline.named_steps:
-            st.markdown("#### Prediction Explanation (Feature Contributions)")
-            prep = pipeline.named_steps["prep"]
-            reg = pipeline.named_steps["reg"]
-            input_row = pd.DataFrame([result["validated_inputs"]], columns=bundle["feature_columns"])
-            transformed = prep.transform(input_row)[0]
-            feat_names = list(prep.get_feature_names_out())
-            contributions = transformed * reg.coef_
-            contrib_df = pd.DataFrame(
-                {
-                    "Transformed Feature": [n.replace("num__", "").replace("cat__", "") for n in feat_names],
-                    "Contribution to G3 (vs Mean)": np.round(contributions, 4),
-                }
-            ).sort_values("Contribution to G3 (vs Mean)", key=lambda s: s.abs(), ascending=False).head(10)
+                    c_1, c_2, c_3 = st.columns(3)
+                    user_inputs["internet"] = c_1.selectbox("Home Internet", ["yes", "no"], index=0)
+                    user_inputs["activities"] = c_2.selectbox("Extracurricular Activities", ["yes", "no"], index=0)
+                    user_inputs["sex"] = c_3.selectbox("Sex", ["F", "M"], index=0)
 
-            fig_c = px.bar(
-                contrib_df,
-                x="Contribution to G3 (vs Mean)",
-                y="Transformed Feature",
-                orientation="h",
-                title="Top Feature Contributions Relative to Training Average",
-                template=template,
-            )
-            st.plotly_chart(fig_c, use_container_width=True)
+            submitted = st.form_submit_button("Predict Final Grade", type="primary")
+
+        if submitted:
+            try:
+                result = predict_student_grade(
+                    user_inputs=user_inputs,
+                    model_key_or_path=model_key,
+                    allow_optional_defaults=is_full,
+                )
+            except ValueError as err:
+                st.error(f"Input Validation Error: {err}")
+                return
+            except Exception as err:
+                st.error(f"Prediction Error: {err}")
+                return
+
+            st.success("Prediction generated from the trained regression pipeline.")
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Predicted Final Grade (G3)", f"{result['predicted_grade']:.2f} / 20")
+            low_ci, high_ci = result["confidence_interval_95"]
+            m2.metric("95% Prediction Interval", f"{low_ci:.2f} – {high_ci:.2f}")
+            m3.metric("Model Test R² / RMSE", f"R²={result['model_metrics']['R2']:.3f} | RMSE={result['model_metrics']['RMSE']:.2f}")
+
+            st.caption(f"**Selected Model:** {result['model_name']} ({result['experiment']}). {result['uncertainty_note']}")
+            if result["was_clipped"]:
+                st.info(
+                    f"Unclipped linear output was {result['raw_prediction']:.2f}; bounded to valid UCI G3 range [0, 20]."
+                )
+
+            left, right = st.columns(2)
+            with left:
+                st.markdown("#### Input Summary")
+                summary_items = [{"Feature": k, "Value": v} for k, v in user_inputs.items()]
+                st.dataframe(pd.DataFrame(summary_items), use_container_width=True, height=260)
+
+            with right:
+                st.markdown("#### Prediction vs Cohort Distribution")
+                hist_col = "G3" if "G3" in df.columns else df.select_dtypes(include=[np.number]).columns[-1]
+                fig_dist = px.histogram(
+                    df,
+                    x=hist_col,
+                    nbins=21,
+                    title="Where This Prediction Sits in the Cohort",
+                    template=template,
+                )
+                fig_dist.add_vline(
+                    x=result["predicted_grade"],
+                    line_width=3,
+                    line_dash="dash",
+                    line_color="#dc2626",
+                    annotation_text=f"Predicted: {result['predicted_grade']:.2f}",
+                    annotation_position="top right",
+                )
+                fig_dist.update_layout(xaxis_title="Final Grade (0-20)", yaxis_title="Student Count")
+                st.plotly_chart(fig_dist, use_container_width=True)
+
+            pipeline = bundle["pipeline"]
+            if "poly" not in pipeline.named_steps:
+                st.markdown("#### Prediction Explanation (Feature Contributions)")
+                prep = pipeline.named_steps["prep"]
+                reg = pipeline.named_steps["reg"]
+                input_row = pd.DataFrame([result["validated_inputs"]], columns=bundle["feature_columns"])
+                transformed = prep.transform(input_row)[0]
+                feat_names = list(prep.get_feature_names_out())
+                contributions = transformed * reg.coef_
+                contrib_df = pd.DataFrame(
+                    {
+                        "Transformed Feature": [n.replace("num__", "").replace("cat__", "") for n in feat_names],
+                        "Contribution to G3 (vs Mean)": np.round(contributions, 4),
+                    }
+                ).sort_values("Contribution to G3 (vs Mean)", key=lambda s: s.abs(), ascending=False).head(10)
+
+                fig_c = px.bar(
+                    contrib_df,
+                    x="Contribution to G3 (vs Mean)",
+                    y="Transformed Feature",
+                    orientation="h",
+                    title="Top Feature Contributions Relative to Training Average",
+                    template=template,
+                )
+                st.plotly_chart(fig_c, use_container_width=True)
 
 
 def render_model_evaluation(summary: dict[str, Any], template: str) -> None:
@@ -791,6 +968,9 @@ def render_about_project() -> None:
 def main() -> None:
     raw_df, cleaned_df, inspection = get_cached_data()
     summary = get_training_summary()
+    dataset_label = "student-mat.csv"
+    is_uci = True
+    is_custom_upload = False
 
     pages = [
         ("Home", "🏠"),
@@ -823,19 +1003,35 @@ def main() -> None:
                 st.rerun()
 
         st.divider()
-        st.caption("Dataset: UCI Student Performance (Math)")
-        st.caption(f"Records: {len(cleaned_df)} | Split: 80/20 (seed=42)")
+        st.markdown("**Upload CSV to Analyse**")
+        uploaded_file = st.file_uploader(
+            "Upload CSV Dataset",
+            type=["csv"],
+            key="sidebar_csv_upload",
+            help="Upload a UCI-format CSV (e.g., student-por.csv) or any custom student CSV.",
+        )
+        if uploaded_file is not None:
+            try:
+                raw_df, cleaned_df, inspection, is_uci = load_uploaded_csv(uploaded_file.getvalue())
+                dataset_label = uploaded_file.name
+                is_custom_upload = True
+                st.success(f"Loaded `{dataset_label}` ({len(cleaned_df)} rows)")
+            except Exception as exc:
+                st.error(f"CSV Load Error: {exc}")
+
+        st.caption(f"Dataset: {dataset_label}")
+        st.caption(f"Records: {len(cleaned_df)} | Columns: {cleaned_df.shape[1]}")
 
     page = st.session_state.active_page
 
     if page == "Home":
-        render_home(cleaned_df, summary)
+        render_home(cleaned_df, summary, dataset_label, is_uci)
     elif page == "Dataset Explorer":
-        render_dataset_explorer(raw_df, cleaned_df, inspection)
+        render_dataset_explorer(raw_df, cleaned_df, inspection, dataset_label, is_uci)
     elif page == "Mathematical Modelling":
-        render_mathematical_modelling(cleaned_df, summary, template)
+        render_mathematical_modelling(cleaned_df, summary, template, dataset_label, is_uci, is_custom_upload)
     elif page == "Performance Analysis":
-        render_performance_analysis(cleaned_df, summary, template)
+        render_performance_analysis(cleaned_df, summary, template, dataset_label, is_uci)
     elif page == "Student Prediction":
         render_student_prediction(cleaned_df, template)
     elif page == "Model Evaluation":

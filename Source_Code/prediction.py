@@ -143,3 +143,57 @@ def predict_student_grade(
         "validated_inputs": input_df.iloc[0].to_dict(),
         "model_metrics": bundle["metrics"],
     }
+
+
+def predict_batch_dataframe(
+    df_batch: pd.DataFrame,
+    model_key_or_path: str | Path = "linear_exp_b_core",
+    allow_optional_defaults: bool = True,
+) -> pd.DataFrame:
+    """Validate and predict final G3 grades row-by-row for an uploaded CSV DataFrame."""
+    if df_batch.empty:
+        raise ValueError("Uploaded batch CSV contains no rows.")
+
+    bundle = load_model_bundle(model_key_or_path)
+    required_cols: list[str] = bundle["feature_columns"]
+    core_cols = [c for c in ["studytime", "failures", "absences"] if c in required_cols]
+    if "G1" in required_cols:
+        core_cols.extend(["G1", "G2"])
+
+    missing_core = [c for c in core_cols if c not in df_batch.columns]
+    if missing_core:
+        raise ValueError(
+            f"Uploaded CSV is missing required input columns for {bundle['model_name']}: {missing_core}"
+        )
+
+    out_rows: list[dict[str, Any]] = []
+    for idx, row in df_batch.iterrows():
+        row_dict = {k: (None if pd.isna(v) else v) for k, v in row.to_dict().items()}
+        try:
+            res = predict_student_grade(
+                row_dict,
+                model_key_or_path=model_key_or_path,
+                allow_optional_defaults=allow_optional_defaults,
+            )
+            low_ci, high_ci = res["confidence_interval_95"]
+            out_rows.append(
+                {
+                    **row_dict,
+                    "Predicted_G3": res["predicted_grade"],
+                    "Interval_95_Low": low_ci,
+                    "Interval_95_High": high_ci,
+                    "Status": "OK",
+                }
+            )
+        except ValueError as err:
+            out_rows.append(
+                {
+                    **row_dict,
+                    "Predicted_G3": np.nan,
+                    "Interval_95_Low": np.nan,
+                    "Interval_95_High": np.nan,
+                    "Status": f"Invalid row {idx + 1}: {err}",
+                }
+            )
+
+    return pd.DataFrame(out_rows)

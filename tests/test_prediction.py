@@ -20,6 +20,7 @@ from Source_Code.data_preprocessing import (
     clean_dataset,
     inspect_dataset,
     load_dataset,
+    load_uploaded_csv,
     split_data,
 )
 from Source_Code.evaluation import (
@@ -33,7 +34,12 @@ from Source_Code.mathematical_model import (
     fit_least_squares,
     fit_univariate_polynomial,
 )
-from Source_Code.prediction import MODEL_REGISTRY, load_model_bundle, predict_student_grade
+from Source_Code.prediction import (
+    MODEL_REGISTRY,
+    load_model_bundle,
+    predict_batch_dataframe,
+    predict_student_grade,
+)
 from Source_Code.train_model import train_all_models
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -173,6 +179,35 @@ def test_prediction_rejects_invalid_inputs() -> None:
             {"studytime": 2, "failures": 0, "absences": float("nan"), "G1": 12, "G2": 12},
             model_key_or_path="linear_exp_b_core",
         )
+
+
+def test_uploaded_csv_and_batch_prediction() -> None:
+    # 1. UCI-schema CSV upload (student-por.csv)
+    por_path = PROJECT_ROOT / "Dataset" / "student-por.csv"
+    raw_df, cleaned_df, inspection, is_uci = load_uploaded_csv(por_path.read_bytes())
+    assert is_uci is True
+    assert raw_df.shape[0] == 649
+    assert len(cleaned_df) == 649
+    assert inspection["columns"] == 33
+
+    # 2. Custom non-UCI CSV upload
+    custom_csv = b"hours,attendance,prev_score,final_score\n5,90,78,82\n2,65,55,58\n"
+    raw_c, cleaned_c, _, is_uci_c = load_uploaded_csv(custom_csv)
+    assert is_uci_c is False
+    assert list(raw_c.columns) == ["hours", "attendance", "prev_score", "final_score"]
+    assert len(cleaned_c) == 2
+
+    # 3. Batch prediction with one valid row and one invalid row
+    batch_df = pd.DataFrame(
+        [
+            {"studytime": 3, "failures": 0, "absences": 2, "G1": 14, "G2": 15},
+            {"studytime": 3, "failures": 0, "absences": -1, "G1": 14, "G2": 15},
+        ]
+    )
+    out = predict_batch_dataframe(batch_df, model_key_or_path="linear_exp_b_core")
+    assert out.loc[0, "Status"] == "OK"
+    assert 0.0 <= float(out.loc[0, "Predicted_G3"]) <= 20.0
+    assert str(out.loc[1, "Status"]).startswith("Invalid row 2")
 
 
 def test_streamlit_dashboard_starts_successfully() -> None:

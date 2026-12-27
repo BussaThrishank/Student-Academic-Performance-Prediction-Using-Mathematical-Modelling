@@ -172,6 +172,49 @@ def load_dataset(filepath: Path | str = RAW_DATA_PATH, auto_download: bool = Fal
     return df
 
 
+def load_uploaded_csv(file_bytes: bytes) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any], bool]:
+    """Parse an uploaded CSV (UCI schema or custom tabular schema) cleanly.
+
+    Returns (raw_df, cleaned_df, inspection_dict, is_uci_schema).
+    """
+    if not file_bytes:
+        raise ValueError("Uploaded CSV file is empty.")
+
+    text: str | None = None
+    for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            text = file_bytes.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise ValueError("Unable to decode CSV file. Please save it as UTF-8.")
+
+    first_line = text.splitlines()[0] if text.splitlines() else ""
+    if ";" in first_line and first_line.count(";") >= first_line.count(","):
+        sep = ";"
+    elif "\t" in first_line and first_line.count("\t") >= first_line.count(","):
+        sep = "\t"
+    else:
+        sep = ","
+
+    raw_df = pd.read_csv(io.StringIO(text), sep=sep)
+    if raw_df.empty or raw_df.shape[1] < 2:
+        raise ValueError("Uploaded CSV must contain at least 1 data row and 2 columns.")
+
+    is_uci_schema = set(EXPECTED_COLUMNS).issubset(raw_df.columns)
+    if is_uci_schema:
+        cleaned_df = clean_dataset(raw_df)
+    else:
+        cleaned_df = raw_df.copy().drop_duplicates().reset_index(drop=True)
+        for col in cleaned_df.select_dtypes(include=["object", "string"]).columns:
+            cleaned_df[col] = cleaned_df[col].astype("string").str.strip().astype(object)
+
+    inspection = inspect_dataset(raw_df)
+    inspection["is_uci_schema"] = is_uci_schema
+    return raw_df, cleaned_df, inspection, is_uci_schema
+
+
 def inspect_dataset(df: pd.DataFrame) -> dict[str, Any]:
     """Inspect shape, head, missing values, duplicates, types, and range validity."""
     missing_by_col = df.isnull().sum().to_dict()
