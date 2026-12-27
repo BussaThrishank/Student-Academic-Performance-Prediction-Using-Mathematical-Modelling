@@ -141,9 +141,46 @@ def apply_theme_css(dark_mode: bool) -> str:
         st.markdown(
             """
             <style>
-            .stApp, [data-testid="stHeader"] { background-color: #0f172a; color: #e2e8f0; }
-            section[data-testid="stSidebar"] { background-color: #0f172a; border-right: 1px solid #1e293b; color: #e2e8f0; }
-            section[data-testid="stSidebar"] * { color: #e2e8f0 !important; }
+            /* Base surfaces & typography */
+            .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stHeader"] {
+                background-color: #0f172a !important;
+                color: #f1f5f9 !important;
+            }
+            [data-testid="stHeader"] * {
+                color: #f1f5f9 !important;
+            }
+            /* Sidebar & expand/collapse toggle buttons (always visible in dark mode) */
+            section[data-testid="stSidebar"] {
+                background-color: #0f172a !important;
+                border-right: 1px solid #1e293b !important;
+                color: #f1f5f9 !important;
+            }
+            section[data-testid="stSidebar"] * {
+                color: #f1f5f9 !important;
+            }
+            [data-testid="stSidebarCollapseButton"] button,
+            [data-testid="stExpandSidebarButton"],
+            [data-testid="collapsedControl"] button,
+            header button {
+                background-color: #1e293b !important;
+                color: #f8fafc !important;
+                border: 1px solid #334155 !important;
+                border-radius: 8px !important;
+            }
+            [data-testid="stSidebarCollapseButton"] svg,
+            [data-testid="stExpandSidebarButton"] svg,
+            [data-testid="collapsedControl"] svg,
+            header svg {
+                fill: #f8fafc !important;
+                color: #f8fafc !important;
+            }
+            [data-testid="stSidebarCollapseButton"] button:hover,
+            [data-testid="stExpandSidebarButton"]:hover,
+            [data-testid="collapsedControl"] button:hover {
+                background-color: #334155 !important;
+                border-color: #475569 !important;
+            }
+            /* Sidebar navigation tab buttons */
             section[data-testid="stSidebar"] div[data-testid="stButton"] button {
                 width: 100% !important;
                 display: flex !important;
@@ -162,18 +199,98 @@ def apply_theme_css(dark_mode: bool) -> str:
                 text-align: left !important;
                 margin: 0 !important;
             }
-            section[data-testid="stSidebar"] button[kind="secondary"]:hover {
+            section[data-testid="stSidebar"] div[data-testid="stButton"] button[kind="secondary"]:hover {
                 background-color: #273549 !important;
             }
-            section[data-testid="stSidebar"] button[kind="primary"] {
+            section[data-testid="stSidebar"] div[data-testid="stButton"] button[kind="primary"] {
                 background-color: #334155 !important;
                 border: 1px solid #475569 !important;
                 border-left: 4px solid #38bdf8 !important;
                 font-weight: 600 !important;
             }
+            /* Number input +/- stepper buttons */
+            [data-testid="stNumberInputStepDown"],
+            [data-testid="stNumberInputStepUp"] {
+                background-color: #334155 !important;
+                color: #f8fafc !important;
+                border-color: #475569 !important;
+            }
+            [data-testid="stNumberInputStepDown"] svg,
+            [data-testid="stNumberInputStepUp"] svg {
+                fill: #f8fafc !important;
+                color: #f8fafc !important;
+            }
+            /* File uploader dropzone & Browse button */
+            [data-testid="stFileUploaderDropzone"] {
+                background-color: #1e293b !important;
+                border: 1px dashed #475569 !important;
+                color: #f1f5f9 !important;
+            }
+            [data-testid="stFileUploaderDropzone"] * {
+                color: #e2e8f0 !important;
+            }
+            [data-testid="stFileUploaderDropzone"] button,
+            [data-testid="stDownloadButton"] button,
+            .stApp button[kind="secondary"] {
+                background-color: #1e293b !important;
+                color: #f1f5f9 !important;
+                border: 1px solid #475569 !important;
+            }
+            [data-testid="stFileUploaderDropzone"] button:hover,
+            [data-testid="stDownloadButton"] button:hover,
+            .stApp button[kind="secondary"]:hover {
+                background-color: #334155 !important;
+            }
+            /* Headings, paragraphs, captions, labels, metrics, inline code */
             .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p, .stApp li,
-            [data-testid="stMetricValue"], [data-testid="stMetricLabel"] { color: #e2e8f0 !important; }
-            .stApp code { background-color: #1e293b !important; color: #7dd3fc !important; }
+            .stApp label, .stApp span,
+            [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] *,
+            [data-testid="stMetricValue"], [data-testid="stMetricLabel"],
+            [data-testid="stWidgetLabel"], [data-testid="stWidgetLabel"] * {
+                color: #f1f5f9 !important;
+            }
+            .stApp code {
+                background-color: #1e293b !important;
+                color: #7dd3fc !important;
+                border: 1px solid #334155 !important;
+            }
+            /* Tabs */
+            button[role="tab"] {
+                color: #cbd5e1 !important;
+            }
+            button[role="tab"][aria-selected="true"] {
+                color: #38bdf8 !important;
+            }
+            /* Inputs, selectboxes, forms, expanders, alerts */
+            [data-testid="stForm"], [data-testid="stExpander"] {
+                background-color: #111827 !important;
+                border: 1px solid #334155 !important;
+                border-radius: 10px !important;
+            }
+            [data-baseweb="select"] > div,
+            [data-baseweb="input"] > div,
+            [data-baseweb="base-input"] {
+                background-color: #1e293b !important;
+                border-color: #475569 !important;
+                color: #f1f5f9 !important;
+            }
+            [data-baseweb="select"] *, [data-baseweb="input"] input {
+                color: #f1f5f9 !important;
+                -webkit-text-fill-color: #f1f5f9 !important;
+            }
+            [data-baseweb="popover"], [data-baseweb="menu"], ul[role="listbox"], ul[role="listbox"] li {
+                background-color: #1e293b !important;
+                color: #f1f5f9 !important;
+            }
+            [data-baseweb="tag"] {
+                background-color: #334155 !important;
+                color: #f1f5f9 !important;
+            }
+            [data-testid="stAlert"] {
+                background-color: #1e293b !important;
+                border: 1px solid #334155 !important;
+                color: #f1f5f9 !important;
+            }
             .metric-card {
                 background: #1e293b; border: 1px solid #334155; border-radius: 10px;
                 padding: 1rem 1.2rem; margin-bottom: 0.75rem;
@@ -212,16 +329,16 @@ def apply_theme_css(dark_mode: bool) -> str:
             text-align: left !important;
             margin: 0 !important;
         }
-        section[data-testid="stSidebar"] button[kind="secondary"]:hover {
+        section[data-testid="stSidebar"] div[data-testid="stButton"] button[kind="secondary"]:hover {
             background-color: #e2e8f0 !important;
         }
-        section[data-testid="stSidebar"] button[kind="primary"] {
+        section[data-testid="stSidebar"] div[data-testid="stButton"] button[kind="primary"] {
             background-color: #e2e8f0 !important;
             border: 1px solid #cbd5e1 !important;
             border-left: 4px solid #2563eb !important;
             font-weight: 600 !important;
         }
-        section[data-testid="stSidebar"] button[kind="primary"] * {
+        section[data-testid="stSidebar"] div[data-testid="stButton"] button[kind="primary"] * {
             color: #1e3a8a !important;
         }
         [data-testid="stMetricValue"], [data-testid="stMetricLabel"] { color: #0f172a !important; }
