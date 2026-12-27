@@ -993,14 +993,13 @@ def main() -> None:
         st.markdown("**Navigation**")
         for page_name, icon in pages:
             is_active = st.session_state.active_page == page_name
-            if st.button(
+            st.button(
                 f"{icon}  {page_name}",
                 key=f"nav_{page_name}",
                 use_container_width=True,
                 type="primary" if is_active else "secondary",
-            ):
-                st.session_state.active_page = page_name
-                st.rerun()
+                on_click=lambda p=page_name: st.session_state.update({"active_page": p}),
+            )
 
         st.divider()
         st.markdown("**Upload CSV to Analyse**")
@@ -1011,13 +1010,34 @@ def main() -> None:
             help="Upload a UCI-format CSV (e.g., student-por.csv) or any custom student CSV.",
         )
         if uploaded_file is not None:
-            try:
-                raw_df, cleaned_df, inspection, is_uci = load_uploaded_csv(uploaded_file.getvalue())
-                dataset_label = uploaded_file.name
-                is_custom_upload = True
-                st.success(f"Loaded `{dataset_label}` ({len(cleaned_df)} rows)")
-            except Exception as exc:
-                st.error(f"CSV Load Error: {exc}")
+            file_bytes = uploaded_file.getvalue()
+            cached_upload = st.session_state.get("uploaded_dataset_bundle")
+            if cached_upload is None or cached_upload.get("name") != uploaded_file.name or cached_upload.get("size") != len(file_bytes):
+                try:
+                    u_raw, u_clean, u_insp, u_uci = load_uploaded_csv(file_bytes)
+                    st.session_state["uploaded_dataset_bundle"] = {
+                        "name": uploaded_file.name,
+                        "size": len(file_bytes),
+                        "raw_df": u_raw,
+                        "cleaned_df": u_clean,
+                        "inspection": u_insp,
+                        "is_uci": u_uci,
+                    }
+                except Exception as exc:
+                    st.error(f"CSV Load Error: {exc}")
+                    st.session_state.pop("uploaded_dataset_bundle", None)
+        else:
+            st.session_state.pop("uploaded_dataset_bundle", None)
+
+        if "uploaded_dataset_bundle" in st.session_state:
+            bundle_up = st.session_state["uploaded_dataset_bundle"]
+            raw_df = bundle_up["raw_df"]
+            cleaned_df = bundle_up["cleaned_df"]
+            inspection = bundle_up["inspection"]
+            is_uci = bundle_up["is_uci"]
+            dataset_label = bundle_up["name"]
+            is_custom_upload = True
+            st.success(f"Loaded `{dataset_label}` ({len(cleaned_df)} rows)")
 
         st.caption(f"Dataset: {dataset_label}")
         st.caption(f"Records: {len(cleaned_df)} | Columns: {cleaned_df.shape[1]}")
