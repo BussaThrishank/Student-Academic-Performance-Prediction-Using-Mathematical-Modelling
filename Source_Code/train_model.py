@@ -94,9 +94,12 @@ def _fit_and_score_pipeline(
         **test_metrics,
     }
 
+    import sklearn
+
     bundle = {
         "model_name": name,
         "experiment": experiment,
+        "sklearn_version": sklearn.__version__,
         "pipeline": pipeline,
         "feature_columns": numeric_features + categorical_features,
         "numeric_features": numeric_features,

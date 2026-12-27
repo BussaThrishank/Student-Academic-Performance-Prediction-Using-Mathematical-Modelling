@@ -89,8 +89,31 @@ def get_cached_data() -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
     return raw, cleaned, inspection
 
 
+@st.cache_resource
+def ensure_models_compatible() -> None:
+    """Ensure saved models exist and match the runtime scikit-learn/Python version."""
+    summary_path = MODELS_DIR / "training_summary.json"
+    linear_path = MODELS_DIR / "linear_model.pkl"
+    needs_train = not (summary_path.exists() and linear_path.exists())
+
+    if not needs_train:
+        try:
+            bundle = joblib.load(linear_path)
+            if bundle.get("sklearn_version"):
+                import sklearn
+                if bundle["sklearn_version"] != sklearn.__version__:
+                    needs_train = True
+        except Exception:
+            needs_train = True
+
+    if needs_train:
+        from Source_Code.train_model import train_all_models
+        train_all_models()
+
+
 @st.cache_data
 def get_training_summary() -> dict[str, Any]:
+    ensure_models_compatible()
     summary_path = MODELS_DIR / "training_summary.json"
     with summary_path.open("r", encoding="utf-8") as f:
         return json.load(f)
