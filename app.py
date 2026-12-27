@@ -250,6 +250,17 @@ def render_home(df: pd.DataFrame, summary: dict[str, Any], dataset_label: str, i
         "Predicting student examination marks using **Multiple Linear Regression**, **Polynomial Regression**, "
         "**Least Squares Estimation**, and **Pearson Correlation Analysis**."
     )
+    if "G3" not in df.columns:
+        st.info(
+            f"`{dataset_label}` contains student input records without a target `G3` column. "
+            "Open **🎯 Student Prediction** (or click below) to view predicted grades for all rows."
+        )
+        st.button(
+            "View Predicted Grades for Uploaded CSV →",
+            type="primary",
+            key="home_go_predict",
+            on_click=lambda: st.session_state.update({"active_page": "Student Prediction"}),
+        )
 
     comp_df = pd.DataFrame(summary["comparison"])
     best_b = comp_df[comp_df["Experiment"].str.contains("Experiment B")].sort_values("R2", ascending=False).iloc[0]
@@ -747,10 +758,23 @@ def render_student_prediction(
         )
 
         batch_file = st.file_uploader("Upload Student Data CSV to Predict", type=["csv"], key="batch_pred_csv")
-        if batch_file is not None:
+        sidebar_bundle = st.session_state.get("uploaded_dataset_bundle")
+        use_sidebar_batch = (
+            batch_file is None
+            and sidebar_bundle is not None
+            and "G3" not in sidebar_bundle["raw_df"].columns
+        )
+
+        if batch_file is not None or use_sidebar_batch:
             try:
-                raw_batch, _, _, _ = load_uploaded_csv(batch_file.getvalue())
-                st.caption(f"Uploaded `{batch_file.name}`: **{len(raw_batch)}** students, columns: `{list(raw_batch.columns)}`")
+                if batch_file is not None:
+                    raw_batch, _, _, _ = load_uploaded_csv(batch_file.getvalue())
+                    batch_name = batch_file.name
+                else:
+                    raw_batch = sidebar_bundle["raw_df"]
+                    batch_name = sidebar_bundle["name"]
+                    st.info(f"Using `{batch_name}` uploaded in the sidebar.")
+                st.caption(f"Uploaded `{batch_name}`: **{len(raw_batch)}** students, columns: `{list(raw_batch.columns)}`")
 
                 missing_exact = [c for c in core_required if c not in raw_batch.columns]
                 column_mapping: dict[str, str] = {}
@@ -1173,6 +1197,13 @@ def main() -> None:
             dataset_label = bundle_up["name"]
             is_custom_upload = True
             st.success(f"Loaded `{dataset_label}` ({len(cleaned_df)} rows)")
+            if "G3" not in cleaned_df.columns:
+                st.button(
+                    "Predict Grades for This CSV →",
+                    key="sidebar_go_predict",
+                    use_container_width=True,
+                    on_click=lambda: st.session_state.update({"active_page": "Student Prediction"}),
+                )
 
         st.caption(f"Dataset: {dataset_label}")
         st.caption(f"Records: {len(cleaned_df)} | Columns: {cleaned_df.shape[1]}")
