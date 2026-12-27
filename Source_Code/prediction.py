@@ -149,8 +149,17 @@ def predict_batch_dataframe(
     df_batch: pd.DataFrame,
     model_key_or_path: str | Path = "linear_exp_b_core",
     allow_optional_defaults: bool = True,
+    column_mapping: dict[str, str] | None = None,
 ) -> pd.DataFrame:
-    """Validate and predict final G3 grades row-by-row for an uploaded CSV DataFrame."""
+    """Validate and predict final G3 grades row-by-row for an uploaded CSV DataFrame.
+
+    Args:
+        df_batch: Input DataFrame of student records.
+        model_key_or_path: Registered model key or path to .pkl bundle.
+        allow_optional_defaults: Fill omitted non-core columns with training defaults.
+        column_mapping: Optional mapping {model_feature_name: csv_column_name} when
+            an uploaded CSV uses custom column names.
+    """
     if df_batch.empty:
         raise ValueError("Uploaded batch CSV contains no rows.")
 
@@ -159,26 +168,35 @@ def predict_batch_dataframe(
     core_cols = [c for c in ["studytime", "failures", "absences"] if c in required_cols]
     if "G1" in required_cols:
         core_cols.extend(["G1", "G2"])
+    elif "goout" in required_cols and "health" in required_cols:
+        core_cols.extend(["goout", "health"])
 
-    missing_core = [c for c in core_cols if c not in df_batch.columns]
+    mapping = column_mapping or {}
+    working_df = df_batch.copy()
+    for model_feat, csv_col in mapping.items():
+        if csv_col in df_batch.columns:
+            working_df[model_feat] = df_batch[csv_col]
+
+    missing_core = [c for c in core_cols if c not in working_df.columns]
     if missing_core:
         raise ValueError(
             f"Uploaded CSV is missing required input columns for {bundle['model_name']}: {missing_core}"
         )
 
     out_rows: list[dict[str, Any]] = []
-    for idx, row in df_batch.iterrows():
-        row_dict = {k: (None if pd.isna(v) else v) for k, v in row.to_dict().items()}
+    for idx in range(len(working_df)):
+        orig_dict = {k: (None if pd.isna(v) else v) for k, v in df_batch.iloc[idx].to_dict().items()}
+        model_dict = {k: (None if pd.isna(v) else v) for k, v in working_df.iloc[idx].to_dict().items()}
         try:
             res = predict_student_grade(
-                row_dict,
+                model_dict,
                 model_key_or_path=model_key_or_path,
                 allow_optional_defaults=allow_optional_defaults,
             )
             low_ci, high_ci = res["confidence_interval_95"]
             out_rows.append(
                 {
-                    **row_dict,
+                    **orig_dict,
                     "Predicted_G3": res["predicted_grade"],
                     "Interval_95_Low": low_ci,
                     "Interval_95_High": high_ci,
@@ -188,7 +206,7 @@ def predict_batch_dataframe(
         except ValueError as err:
             out_rows.append(
                 {
-                    **row_dict,
+                    **orig_dict,
                     "Predicted_G3": np.nan,
                     "Interval_95_Low": np.nan,
                     "Interval_95_High": np.nan,
@@ -197,3 +215,61 @@ def predict_batch_dataframe(
             )
 
     return pd.DataFrame(out_rows)
+
+
+def predict_from_custom_dataset(
+    train_df: pd.DataFrame,
+    target_col: str,
+    feature_cols: list[str],
+    predict_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Train a leakage-free LinearRegression pipeline on a custom CSV and predict new rows."""
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LinearRegression
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    if not feature_cols:
+        raise ValueError("Select at least one predictor column.")
+    if target_col in feature_cols:
+        raise ValueError("Target column cannot be in predictor columns.")
+
+    clean_train = train_df[feature_cols + [target_col]].apply(pd.to_numeric, errors="coerce").dropna(subset=[target_col])
+    if len(clean_train) < len(feature_cols) + 3:
+        raise ValueError("Not enough valid numeric training rows in the uploaded dataset.")
+
+    X_tr = clean_train[feature_cols]
+    y_tr = clean_train[target_col].to_numpy(dtype=float)
+
+    pipe = Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+        ("reg", LinearRegression()),
+    ])
+    pipe.fit(X_tr, y_tr)
+    y_hat_tr = pipe.predict(X_tr)
+    sse = float(np.sum((y_tr - y_hat_tr) ** 2))
+    dof = max(len(y_tr) - len(feature_cols) - 1, 1)
+    rse = float(np.sqrt(sse / dof))
+
+    missing_pred_cols = [c for c in feature_cols if c not in predict_df.columns]
+    if missing_pred_cols:
+        raise ValueError(f"Prediction CSV is missing predictor columns: {missing_pred_cols}")
+
+    X_new = predict_df[feature_cols].apply(pd.to_numeric, errors="coerce")
+    valid_mask = ~X_new.isna().any(axis=1)
+
+    preds = np.full(len(predict_df), np.nan, dtype=float)
+    if valid_mask.any():
+        preds[valid_mask.to_numpy()] = pipe.predict(X_new[valid_mask])
+
+    out = predict_df.copy()
+    pred_col_name = f"Predicted_{target_col}"
+    out[pred_col_name] = np.round(preds, 2)
+    out["Interval_95_Low"] = np.round(preds - 1.96 * rse, 2)
+    out["Interval_95_High"] = np.round(preds + 1.96 * rse, 2)
+    out["Status"] = np.where(valid_mask, "OK", "Missing or non-numeric predictor values")
+
+    ss_tot = float(np.sum((y_tr - np.mean(y_tr)) ** 2))
+    r2_tr = float(1.0 - sse / ss_tot) if ss_tot > 0 else 0.0
+    return out, {"train_r2": round(r2_tr, 4), "rse": round(rse, 4), "train_rows": int(len(clean_train))}

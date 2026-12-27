@@ -38,6 +38,7 @@ from Source_Code.prediction import (
     MODEL_REGISTRY,
     load_model_bundle,
     predict_batch_dataframe,
+    predict_from_custom_dataset,
     predict_student_grade,
 )
 from Source_Code.train_model import train_all_models
@@ -208,6 +209,33 @@ def test_uploaded_csv_and_batch_prediction() -> None:
     assert out.loc[0, "Status"] == "OK"
     assert 0.0 <= float(out.loc[0, "Predicted_G3"]) <= 20.0
     assert str(out.loc[1, "Status"]).startswith("Invalid row 2")
+
+    # 4. Column mapping for custom CSV headers
+    renamed_df = pd.DataFrame(
+        [{"Student": "Aarav", "hrs": 3, "fails": 0, "miss": 2, "m1": 14, "m2": 15}]
+    )
+    mapped_out = predict_batch_dataframe(
+        renamed_df,
+        model_key_or_path="linear_exp_b_core",
+        column_mapping={"studytime": "hrs", "failures": "fails", "absences": "miss", "G1": "m1", "G2": "m2"},
+    )
+    assert mapped_out.loc[0, "Student"] == "Aarav"
+    assert mapped_out.loc[0, "Status"] == "OK"
+    assert 0.0 <= float(mapped_out.loc[0, "Predicted_G3"]) <= 20.0
+
+    # 5. Train on custom CSV and predict new students
+    train_custom = pd.DataFrame(
+        {
+            "hours": [2, 4, 6, 8, 10, 12],
+            "attendance": [60, 70, 75, 85, 90, 95],
+            "score": [50, 60, 70, 80, 90, 96],
+        }
+    )
+    new_custom = pd.DataFrame({"Student": ["Maya"], "hours": [7], "attendance": [80]})
+    pred_custom, meta = predict_from_custom_dataset(train_custom, "score", ["hours", "attendance"], new_custom)
+    assert pred_custom.loc[0, "Status"] == "OK"
+    assert 60.0 <= float(pred_custom.loc[0, "Predicted_score"]) <= 90.0
+    assert meta["train_r2"] > 0.95
 
 
 def test_streamlit_dashboard_starts_successfully() -> None:

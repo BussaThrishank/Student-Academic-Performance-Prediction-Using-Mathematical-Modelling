@@ -45,6 +45,7 @@ from Source_Code.prediction import (
     MODEL_REGISTRY,
     load_model_bundle,
     predict_batch_dataframe,
+    predict_from_custom_dataset,
     predict_student_grade,
 )
 
@@ -680,10 +681,15 @@ def render_performance_analysis(
     st.plotly_chart(fig_comp, use_container_width=True)
 
 
-def render_student_prediction(df: pd.DataFrame, template: str) -> None:
+def render_student_prediction(
+    df: pd.DataFrame,
+    template: str,
+    dataset_label: str = "student-mat.csv",
+    is_uci: bool = True,
+) -> None:
     st.title("Student Prediction")
     st.markdown(
-        "Predict final examination grades (`G3`, 0–20 scale) for a **single student** or upload a **batch CSV** of student records."
+        "Analyse and predict final examination grades for **multiple students via CSV upload** or for a **single student**."
     )
 
     model_options = {
@@ -700,32 +706,161 @@ def render_student_prediction(df: pd.DataFrame, template: str) -> None:
     bundle = load_model_bundle(model_key)
     uses_grades = "G1" in bundle["feature_columns"]
     is_full = len(bundle["feature_columns"]) > 10
+    core_required = ["studytime", "failures", "absences"] + (["G1", "G2"] if uses_grades else ["goout", "health"])
 
-    tab_single, tab_batch = st.tabs(["Single Student Prediction", "Batch CSV Prediction"])
+    tab_names = ["Upload Student CSV & Predict", "Single Student Prediction"]
+    if not is_uci:
+        tab_names.append("Train on Uploaded Custom CSV & Predict")
+
+    tabs = st.tabs(tab_names)
+    tab_batch = tabs[0]
+    tab_single = tabs[1]
+
     with tab_batch:
         st.markdown(
-            "Upload a `.csv` file containing student feature columns (for example: `studytime`, `failures`, `absences`"
-            + (", `G1`, `G2`" if uses_grades else "")
-            + ") to predict `G3` for every row."
+            f"Upload a `.csv` file of different students to predict final grades (`G3`, 0–20) using **{bundle['model_name']}**. "
+            "If your CSV uses different column names (for example `Hours_Studied` instead of `studytime`), you can map them below."
         )
-        batch_file = st.file_uploader("Upload Student CSV for Batch Prediction", type=["csv"], key="batch_pred_csv")
+
+        # Sample template download so users can immediately test or fill their own students
+        if uses_grades:
+            sample_csv = (
+                "Student_Name,studytime,failures,absences,G1,G2\n"
+                "Aarav,3,0,2,14,15\n"
+                "Diya,2,0,4,12,12\n"
+                "Rohan,1,2,12,7,6\n"
+                "Sneha,4,0,0,17,18\n"
+            )
+        else:
+            sample_csv = (
+                "Student_Name,studytime,failures,absences,goout,health\n"
+                "Aarav,3,0,2,2,5\n"
+                "Diya,2,0,4,3,4\n"
+                "Rohan,1,2,12,5,3\n"
+                "Sneha,4,0,0,2,5\n"
+            )
+        st.download_button(
+            label="Download Sample Student CSV Template",
+            data=sample_csv.encode("utf-8"),
+            file_name="sample_students_template.csv",
+            mime="text/csv",
+        )
+
+        batch_file = st.file_uploader("Upload Student Data CSV to Predict", type=["csv"], key="batch_pred_csv")
         if batch_file is not None:
             try:
                 raw_batch, _, _, _ = load_uploaded_csv(batch_file.getvalue())
-                batch_results = predict_batch_dataframe(raw_batch, model_key_or_path=model_key, allow_optional_defaults=True)
-                ok_count = int((batch_results["Status"] == "OK").sum())
-                st.success(f"Generated predictions for **{ok_count}** of **{len(batch_results)}** rows.")
+                st.caption(f"Uploaded `{batch_file.name}`: **{len(raw_batch)}** students, columns: `{list(raw_batch.columns)}`")
+
+                missing_exact = [c for c in core_required if c not in raw_batch.columns]
+                column_mapping: dict[str, str] = {}
+                if missing_exact:
+                    st.info(
+                        f"Some exact UCI column names ({missing_exact}) were not found. "
+                        "Map your CSV columns to the model features below:"
+                    )
+                    map_cols = st.columns(len(core_required))
+                    csv_cols = list(raw_batch.columns)
+                    for idx_m, feat in enumerate(core_required):
+                        default_idx = csv_cols.index(feat) if feat in csv_cols else min(idx_m, len(csv_cols) - 1)
+                        column_mapping[feat] = map_cols[idx_m].selectbox(
+                            f"Map -> {feat}",
+                            options=csv_cols,
+                            index=default_idx,
+                            key=f"map_{model_key}_{feat}",
+                        )
+
+                batch_results = predict_batch_dataframe(
+                    raw_batch,
+                    model_key_or_path=model_key,
+                    allow_optional_defaults=True,
+                    column_mapping=column_mapping if missing_exact else None,
+                )
+                valid_preds = batch_results[batch_results["Status"] == "OK"]
+                ok_count = len(valid_preds)
+
+                if ok_count > 0:
+                    k1, k2, k3, k4 = st.columns(4)
+                    k1.metric("Students Predicted", f"{ok_count} / {len(batch_results)}")
+                    k2.metric("Average Predicted G3", f"{valid_preds['Predicted_G3'].mean():.2f} / 20")
+                    k3.metric("Highest Predicted G3", f"{valid_preds['Predicted_G3'].max():.2f} / 20")
+                    k4.metric("Lowest Predicted G3", f"{valid_preds['Predicted_G3'].min():.2f} / 20")
+
+                    # Visualize predictions across uploaded students
+                    id_candidates = [c for c in raw_batch.columns if c not in core_required and raw_batch[c].nunique() > 1]
+                    label_col = id_candidates[0] if id_candidates else None
+                    plot_batch = valid_preds.copy()
+                    plot_batch["Student"] = (
+                        plot_batch[label_col].astype(str)
+                        if label_col is not None
+                        else [f"Student {i + 1}" for i in range(len(plot_batch))]
+                    )
+
+                    c_left, c_right = st.columns(2)
+                    with c_left:
+                        fig_bar = px.bar(
+                            plot_batch.head(30),
+                            x="Student",
+                            y="Predicted_G3",
+                            title="Predicted Final Grade (G3) per Student" + (" (First 30)" if len(plot_batch) > 30 else ""),
+                            template=template,
+                        )
+                        fig_bar.update_layout(yaxis_range=[0, 20], yaxis_title="Predicted G3 (0-20)")
+                        st.plotly_chart(fig_bar, use_container_width=True)
+                    with c_right:
+                        fig_hist = px.histogram(
+                            plot_batch,
+                            x="Predicted_G3",
+                            nbins=15,
+                            title="Distribution of Predicted Grades (Uploaded CSV)",
+                            template=template,
+                        )
+                        fig_hist.update_layout(xaxis_title="Predicted G3 (0-20)", yaxis_title="Count")
+                        st.plotly_chart(fig_hist, use_container_width=True)
+                else:
+                    st.warning("No valid student rows could be predicted. Check the Status column below for details.")
+
                 st.dataframe(batch_results, use_container_width=True, height=340)
                 st.download_button(
-                    label="Download Batch Predictions (batch_predictions.csv)",
+                    label="Download Student Predictions (student_predictions.csv)",
                     data=batch_results.to_csv(index=False).encode("utf-8"),
-                    file_name="batch_predictions.csv",
+                    file_name="student_predictions.csv",
                     mime="text/csv",
                 )
             except ValueError as err:
                 st.error(f"Batch CSV Error: {err}")
             except Exception as err:
                 st.error(f"Unexpected Error processing CSV: {err}")
+
+    if not is_uci:
+        with tabs[2]:
+            st.markdown(
+                f"Train a custom Multiple Linear Regression model directly on **`{dataset_label}`** "
+                "and upload a second CSV of new students to predict their target scores."
+            )
+            num_cols = list(df.select_dtypes(include=[np.number]).columns)
+            if len(num_cols) < 2:
+                st.warning("Uploaded custom dataset needs at least 2 numeric columns.")
+            else:
+                ct1, ct2 = st.columns([1, 2])
+                custom_target = ct1.selectbox("Target Column (to predict):", options=num_cols, index=len(num_cols) - 1, key="cust_pred_y")
+                avail_feats = [c for c in num_cols if c != custom_target]
+                custom_feats = ct2.multiselect("Predictor Columns:", options=avail_feats, default=avail_feats[:5], key="cust_pred_x")
+                new_students_file = st.file_uploader("Upload New Students CSV (same predictor columns)", type=["csv"], key="cust_new_csv")
+                if new_students_file is not None and custom_feats:
+                    try:
+                        new_df, _, _, _ = load_uploaded_csv(new_students_file.getvalue())
+                        out_df, meta = predict_from_custom_dataset(df, custom_target, custom_feats, new_df)
+                        st.success(f"Trained on {meta['train_rows']} rows (Train R² = {meta['train_r2']:.4f}, RSE = {meta['rse']:.4f}).")
+                        st.dataframe(out_df, use_container_width=True)
+                        st.download_button(
+                            label="Download Custom Predictions CSV",
+                            data=out_df.to_csv(index=False).encode("utf-8"),
+                            file_name="custom_student_predictions.csv",
+                            mime="text/csv",
+                        )
+                    except Exception as err:
+                        st.error(f"Custom Prediction Error: {err}")
 
     with tab_single:
         with st.form("prediction_form"):
@@ -1053,7 +1188,7 @@ def main() -> None:
     elif page == "Performance Analysis":
         render_performance_analysis(cleaned_df, summary, template, dataset_label, is_uci)
     elif page == "Student Prediction":
-        render_student_prediction(cleaned_df, template)
+        render_student_prediction(cleaned_df, template, dataset_label, is_uci)
     elif page == "Model Evaluation":
         render_model_evaluation(summary, template)
     elif page == "About Project":
